@@ -20,6 +20,8 @@ const check = (c, m) => { console.log(`${c ? 'ok' : 'FAIL'} - ${m}`); if (!c) fa
     if (fs.existsSync(CAM)) args.push(`--use-file-for-fake-video-capture=${CAM}`);
     const b = await chromium.launch({args});
     const p = await b.newPage({viewport: {width: 1500, height: 950}});
+    // full quality (this test machine draws in software, so 자동 would pick 가벼운 모드 — tested in light-check.js)
+    await p.addInitScript(() => { try { if (!localStorage.getItem('dm.perf')) localStorage.setItem('dm.perf', 'high'); } catch (e) { /* ignore */ } });
     const errs = [];
     p.on('pageerror', e => errs.push(e.message));
     await p.goto(URL, {waitUntil: 'networkidle'});

@@ -51,10 +51,15 @@ else
     VM_SRC="$VM_CDN"
     EXTERNAL="$BLOCKS_CDN"
 fi
-python3 - "$LOGO" "$VM_SRC" <<'PY'
+python3 - "$LOGO" "$VM_SRC" "$EXTERNAL" <<'PY'
 import sys
-logo, vm = sys.argv[1], sys.argv[2]
-s = open('public/index.html', encoding='utf-8').read().replace('{{LOGO}}', logo).replace('{{VM_SRC}}', vm)
+logo, vm, blocks = sys.argv[1], sys.argv[2], sys.argv[3]
+# web: start fetching the block library at once instead of after dynamicmakers.js has arrived
+pre = ''
+if blocks.startswith('http'):
+    pre = ('    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>\n'
+           f'    <link rel="modulepreload" href="{blocks}" crossorigin>')
+s = open('public/index.html', encoding='utf-8').read().replace('{{LOGO}}', logo).replace('{{VM_SRC}}', vm).replace('{{PRELOAD}}', pre)
 open('dist/index.html', 'w', encoding='utf-8').write(s)
 PY
 NODE_PATH="$SCRATCH_EDITOR/node_modules" EXTERNAL="$EXTERNAL" node scripts/bundle.js

@@ -38,12 +38,19 @@ const loadParts = () => {
 
 
 export class SimView {
-    constructor (host, sim) {
+    /**
+     * @param {HTMLElement} host
+     * @param {object} sim PhysicsSim or RaceSim
+     * @param {{low?: boolean}} [opts] low: 가벼운 모드 (1× pixels, no anti-aliasing / shadows, simple shapes)
+     */
+    constructor (host, sim, opts = {}) {
         this.host = host;
         this.sim = sim;
-        this.renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
-        this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-        this.renderer.shadowMap.enabled = true;
+        this.low = Boolean(opts.low);
+        this.renderer = new THREE.WebGLRenderer({antialias: !this.low, preserveDrawingBuffer: true,
+            powerPreference: this.low ? 'low-power' : 'default'});
+        this.renderer.setPixelRatio(this._pixelRatio());
+        this.renderer.shadowMap.enabled = !this.low;
         this.renderer.domElement.className = 'sim-canvas';
         host.append(this.renderer.domElement);
         this.scene = new THREE.Scene();
@@ -58,7 +65,7 @@ export class SimView {
         this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8899aa, 1.4));
         const sun = new THREE.DirectionalLight(0xffffff, 1.6);
         sun.position.set(0.8, -0.6, 1.6);
-        sun.castShadow = true;
+        sun.castShadow = !this.low;
         sun.shadow.mapSize.set(1024, 1024);
         const c = sun.shadow.camera;
         const span = this.race ? (sim.n * sim.gap / 2) + 0.6 : 0.6;
@@ -67,7 +74,9 @@ export class SimView {
         this.sun = sun;
         this.scene.add(sun, sun.target);
         this.showParts = true;
-        try { this.showParts = localStorage.getItem('dm.parts') !== '0'; } catch (e) { /* storage blocked */ }
+        this.partsChosen = null; // the user's own choice of part shapes / simple shapes, if any
+        try { this.partsChosen = localStorage.getItem('dm.parts'); } catch (e) { /* storage blocked */ }
+        this.showParts = this.partsChosen === null ? !this.low : this.partsChosen !== '0';
         this._buildMeshes();
         this._controls();
         this._resize();
@@ -193,10 +202,33 @@ export class SimView {
     }
 
     /** Switch between the STEP part shapes and the simple physics shapes. */
-    setShowParts (on) {
+    setShowParts (on, {save = true} = {}) {
         this.showParts = Boolean(on);
-        try { localStorage.setItem('dm.parts', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
+        if (save) {
+            this.partsChosen = on ? '1' : '0';
+            try { localStorage.setItem('dm.parts', this.partsChosen); } catch (e) { /* storage blocked */ }
+        }
         this._applyPartsVisible();
+    }
+
+    _pixelRatio () {
+        // 1.5 at most: on a 2× tablet screen that is 44 % fewer pixels for little visible difference
+        return this.low ? 1 : Math.min(1.5, window.devicePixelRatio || 1);
+    }
+
+    /** 가벼운 모드 on / off while running (anti-aliasing only changes when the 3D view is made again). */
+    setQuality (low) {
+        low = Boolean(low);
+        if (low === this.low) return;
+        this.low = low;
+        this.renderer.setPixelRatio(this._pixelRatio());
+        this._resize();
+        this.renderer.shadowMap.enabled = !low;
+        this.sun.castShadow = !low;
+        this.scene.traverse(o => {
+            if (o.material) for (const mt of [].concat(o.material)) mt.needsUpdate = true;
+        });
+        if (this.partsChosen === null) this.setShowParts(!low, {save: false});
     }
 
     get partsReady () {

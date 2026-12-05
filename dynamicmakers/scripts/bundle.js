@@ -17,7 +17,7 @@ esbuild.build({
     target: 'es2020',
     charset: 'utf8',
     outfile: process.env.OUTFILE || 'dist/dynamicmakers.js',
-    minify: !external, // the web build stays readable: it is this app's own source
+    minify: true, // smaller and quicker to start on tablets (the readable source is in the repository)
     nodePaths: [process.env.NODE_PATH],
     plugins,
     logLevel: 'warning'

@@ -6,6 +6,7 @@
  * Left/right are the PERSON's left/right (as when the robot faces them). The
  * preview is mirrored like a selfie camera, so it moves the way the student does.
  */
+import {perf} from '../perf';
 import {loadTF} from './sources';
 
 export const KEYPOINTS = ['코', '왼쪽 눈', '오른쪽 눈', '왼쪽 귀', '오른쪽 귀', '왼쪽 어깨', '오른쪽 어깨',
@@ -188,7 +189,8 @@ export class PoseTracker {
             } catch (e) {
                 this.error = e.message || String(e);
             }
-            await new Promise(r => setTimeout(r, Math.max(5, 40 - (Date.now() - t0))));
+            // ~25 skeletons a second (가벼운 모드 ~12)
+            await new Promise(r => setTimeout(r, Math.max(5, perf.poseInterval - (Date.now() - t0))));
         }
     }
 

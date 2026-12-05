@@ -13,6 +13,8 @@ const check = (c, m) => { console.log(`${c ? 'ok' : 'FAIL'} - ${m}`); if (!c) fa
     p.on('pageerror', e => errs.push(e.message));
     p.on('dialog', d => d.accept());
     await p.addInitScript(() => { if (!sessionStorage.getItem('k')) localStorage.clear(); sessionStorage.setItem('k', 1); });
+    // full quality (this test machine draws in software, so 자동 would pick 가벼운 모드 — tested in light-check.js)
+    await p.addInitScript(() => { try { if (!localStorage.getItem('dm.perf')) localStorage.setItem('dm.perf', 'high'); } catch (e) { /* ignore */ } });
     await p.goto(URL, {waitUntil: 'networkidle'});
     const out = () => p.$eval('#console-lines', e => e.textContent);
     const sp = fn => p.evaluate(fn);

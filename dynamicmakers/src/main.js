@@ -26,6 +26,7 @@ import {SimPanel} from './sim3d/sim-panel';
 import {MAXE1_JOINT_MAP} from './sim3d/maxe1-model';
 import {gaitProgramXML} from './sim3d/gait-blocks';
 import {initTutor} from './tutor';
+import {perf} from './perf';
 
 const $ = id => document.getElementById(id);
 
@@ -50,7 +51,27 @@ const log = (text, kind = 'out') => {
 // ---------------------------------------------------------------------------
 const VMClass = window.VirtualMachine && (window.VirtualMachine.default || window.VirtualMachine);
 const vm = new VMClass();
-window.dynamicmakers = {vm, ScratchBlocks}; // handy for debugging in the console
+perf.init(); // 가벼운 모드: decided before anything heavy is made
+window.dynamicmakers = {vm, ScratchBlocks, perf}; // handy for debugging in the console
+{
+    const btn = document.getElementById('btn-light');
+    const show = () => {
+        btn.setAttribute('aria-pressed', perf.low ? 'true' : 'false');
+        const auto = perf.level === 'auto';
+        btn.title = perf.low ?
+            `가벼운 모드 켜짐${auto ? ` (자동: ${perf.why.join(', ')})` : ''} — 3D를 1배 화질·그림자 없이·단순 도형으로, 초당 20장까지 그리고 ` +
+            '카메라 관절 인식도 줄여 느린 태블릿·PC에서도 부드럽게 움직입니다. 누르면 끕니다.' :
+            `가벼운 모드 꺼짐${auto ? ' (자동: 이 기기는 빠른 편)' : ''} — 느린 태블릿·PC라면 눌러서 켜세요.`;
+    };
+    btn.addEventListener('click', () => {
+        perf.set(perf.low ? 'high' : 'light');
+        show();
+        log(perf.low ? '⚡ 가벼운 모드를 켰습니다 (3D 화질·그리는 횟수, 카메라 관절 인식을 줄임).' :
+            '가벼운 모드를 껐습니다. 3D를 고화질로 그립니다 (부드러운 테두리는 3D를 다시 연결하면 적용).', 'ok');
+    });
+    perf.onChange(show);
+    show();
+}
 
 const theme = new ScratchBlocks.Theme('dynamicmakers', blockColors);
 installMediaRewriter();
@@ -250,9 +271,20 @@ const fitFlyoutSoon = () => {
 };
 window.addEventListener('resize', fitFlyoutSoon);
 
-const refreshToolbox = () => {
+let lastToolbox = ''; // what the palette shows now: rebuilding it draws every block again (slow on tablets)
+const toolboxKey = xml => {
+    const vars = workspace.getAllVariables().map(v => `${v.type}:${v.name}`).sort().join('|');
+    const procs = workspace.getTopBlocks(false).filter(b => b.type === 'procedures_definition').length;
+    return `${xml}#${vars}#${procs}`;
+};
+lastToolbox = toolboxKey(makeToolbox(robotXML)); // what inject() drew
+const refreshToolbox = (force = false) => {
     try {
-        workspace.updateToolbox(makeToolbox(robotXML, {motors: ext.device.motors, desc: ext.device.motorDesc}));
+        const xml = makeToolbox(robotXML, {motors: ext.device.motors, desc: ext.device.motorDesc});
+        const key = toolboxKey(xml);
+        if (!force && key === lastToolbox) return; // nothing new to show
+        lastToolbox = key;
+        workspace.updateToolbox(xml);
         // re-run the dynamic category generators (variables / my blocks)
         workspace.getToolbox().forceRerender();
         fitFlyoutSoon();
@@ -262,17 +294,23 @@ const refreshToolbox = () => {
     }
 };
 let toolboxTimer = null;
-const scheduleToolboxRefresh = () => {
+let toolboxForce = false;
+const scheduleToolboxRefresh = (force = false) => {
+    toolboxForce = toolboxForce || force;
     clearTimeout(toolboxTimer);
     toolboxTimer = setTimeout(() => {
         // rebuilding the palette mid-drag would cancel the student's drag: wait
         if (workspace.isDragging && workspace.isDragging()) scheduleToolboxRefresh();
-        else refreshToolbox();
+        else {
+            const f = toolboxForce;
+            toolboxForce = false;
+            refreshToolbox(f);
+        }
     }, workspace.isDragging && workspace.isDragging() ? 300 : 0);
 };
 
 ScratchBlocks.ScratchProcedures.externalProcedureDefCallback = makeProcedureEditor(workspaceOptions, () => {
-    scheduleToolboxRefresh();
+    scheduleToolboxRefresh(true);
 });
 
 const E = ScratchBlocks.Events;
@@ -433,7 +471,7 @@ const refreshAIKinds = () => {
         try {
             vm.extensionManager.refreshBlocks();
         } catch (e) { /* palette defaults only */ }
-        scheduleToolboxRefresh();
+        scheduleToolboxRefresh(true); // block menus changed (AI kinds)
         scheduleAutosave(); // eslint-disable-line no-use-before-define
     }, 200);
 };

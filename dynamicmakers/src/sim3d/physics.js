@@ -307,18 +307,40 @@ export class PhysicsSim {
             gx: this.data.sensordata[4], gy: this.data.sensordata[5]};
     }
 
-    start () {
+    /**
+     * Run in real time: each frame steps the simulated time that passed, in small pieces, until it
+     * has caught up or `budgetMs()` of CPU is used (a slow drawing frame then no longer slows the
+     * robot down — before, a frame was never more than 0.05 s, so at 5 frames a second the robot
+     * moved at a quarter of real speed). Time it could not catch up on is dropped.
+     * @param {() => number} [budgetMs] CPU milliseconds per frame for the physics
+     */
+    start (budgetMs = () => 28) {
         if (this._timer) return;
         let last = performance.now();
+        let owe = 0; // simulated seconds still to run
         const tick = () => {
             const now = performance.now();
-            const dt = Math.min(0.05, (now - last) / 1000);
+            owe = Math.min(owe + ((now - last) / 1000), 0.25);
             last = now;
-            if (!this.paused) this.step(dt);
+            if (!this.paused) {
+                const until = now + budgetMs();
+                while (owe >= 0.004 && performance.now() < until) {
+                    const piece = Math.min(owe, 0.02);
+                    this.step(piece);
+                    owe -= piece;
+                }
+                if (owe > 0.1) owe = 0.1; // too slow to keep up: let the rest go (slow motion, not a stall)
+            } else {
+                owe = 0;
+            }
             this._emit();
             this._timer = requestAnimationFrame(tick);
         };
         this._timer = requestAnimationFrame(tick);
+    }
+
+    get running () {
+        return Boolean(this._timer);
     }
 
     stop () {

@@ -14,7 +14,7 @@ def inline_js(path):
     code = pathlib.Path(path).read_text(encoding='utf-8')
     return code.replace('</script', '<\\/script')  # never end the tag early
 
-html = html.replace('{{LOGO}}', logo)
+html = html.replace('{{LOGO}}', logo).replace('{{PRELOAD}}', '')
 html = html.replace('<link rel="stylesheet" href="dynamicmakers.css">', '<style>\n' + css + '\n</style>')
 html = html.replace('<script src="{{VM_SRC}}"></script>', '<script>\n' + inline_js(vm_js) + '\n</script>')
 ai_tag = ('<script>\n' + inline_js(ai_js) + '\n</script>\n') if ai_js else ''

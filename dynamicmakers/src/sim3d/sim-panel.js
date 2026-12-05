@@ -6,6 +6,7 @@ import {GAIT_PARAMS, defaultGait, gaitTargets} from './gait';
 import {GaitLearner, REWARDS, defaultRewards, score} from './learn';
 import {checkPolicy} from './policy';
 import {DxlBridge, DEFAULT_BRIDGE_URL} from './dxl-bridge';
+import {perf} from '../perf';
 import {MotionRecorder, summarize, poseAt, toJointRad, keyPoses, simplifyPoses} from './motion-check';
 import {posesProgramXML} from './gait-blocks';
 import {parseMtn3, findChains, toRecording, callSeconds} from './mtn3';
@@ -472,6 +473,45 @@ export class SimPanel {
     setVisible (v) {
         this.visible = v;
         if (v) this._status();
+        this._syncRunning();
+    }
+
+    /** Is anything using the 3D robot while it is not on screen? */
+    get _needed () {
+        return this.visible || this.connected || Boolean(this.bridge && this.bridge.state === 'open') ||
+            Boolean(this.physics && this.physics.controller) || this.walker.running ||
+            Boolean(this.learner && this.learner.running) || Boolean(this.liveIm) || Boolean(this._imPlayback) ||
+            Boolean(this.raceView);
+    }
+
+    /** Stop the physics loop when nobody needs it (saves battery and CPU on tablets); start it again when needed. */
+    _syncRunning () {
+        const ph = this.physics;
+        if (!ph) return;
+        if (this._needed) {
+            if (!ph.running) ph.start(() => perf.physicsBudget);
+        } else if (ph.running) {
+            ph.stop();
+        }
+    }
+
+    /** In automatic mode, a 3D view drawing fewer than 15 pictures a second switches to 가벼운 모드 once. */
+    _watchSpeed (now) {
+        const dr = this._draw;
+        if (now - dr.since < 1000) return;
+        const fps = (dr.n * 1000) / (now - dr.since);
+        dr.n = 0;
+        dr.since = now;
+        if (!this.visible || this.raceView || perf.low || perf.level !== 'auto' || document.hidden) {
+            dr.slow = 0;
+            return;
+        }
+        dr.slow = fps < 15 ? dr.slow + 1 : 0;
+        if (dr.slow >= 3) {
+            perf.why.push(`3D ${fps.toFixed(0)}장/초`);
+            perf.set('auto', {save: false});
+            this.log(`3D 화면이 느려(초당 ${fps.toFixed(0)}장) 가벼운 모드로 바꿨습니다. 위쪽 ⚡ 버튼으로 바꿀 수 있습니다.`, 'warn');
+        }
     }
 
     async _ensureSim () {
@@ -483,12 +523,26 @@ export class SimPanel {
         const mj = await loadMujoco();
         this.physics = new PhysicsSim(mj, {params: this.params, jointMap: this.jointMap});
         this.viewMsg.remove();
-        this.view = new SimView(this.viewHost, this.physics);
+        this.view = new SimView(this.viewHost, this.physics, {low: perf.low});
+        this._draw = {last: 0, n: 0, since: performance.now(), slow: 0};
         this.physics.onUpdate(() => {
-            if (this.visible && !this.raceView) this.view.render(); // during a race only the race is drawn
+            const now = performance.now();
+            // during a race only the race is drawn; 가벼운 모드 draws at most 20 times a second
+            if (this.visible && !this.raceView && now - this._draw.last >= perf.renderInterval) {
+                this.view.render();
+                this._draw.last = now;
+                this._draw.n++;
+            }
+            this._watchSpeed(now);
             this._tickInfo();
         });
-        this.physics.start();
+        perf.onChange(p => {
+            if (this.view) this.view.setQuality(p.low);
+            if (this.raceView) this.raceView.setQuality(p.low);
+        });
+        this.physics.start(() => perf.physicsBudget);
+        // the physics only runs while someone needs it (shown, connected, walking, CYCLO, …)
+        this._runTimer = setInterval(() => this._syncRunning(), 1000);
         return this.physics;
     }
 
@@ -658,7 +712,7 @@ export class SimPanel {
         this.race.speed = this.search.speed || 1;
         this.learnView.hidden = false;
         this.learnView.classList.add('sim-race');
-        this.raceView = new this._SimView(this.learnView, this.race);
+        this.raceView = new this._SimView(this.learnView, this.race, {low: perf.low});
         this.raceView.setShowParts(this.view ? this.view.showParts : true);
         this.learnTag.textContent = `로봇 ${n}대가 출발선에 섰습니다`;
         this.raceView.render();
