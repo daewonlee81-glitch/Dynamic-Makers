@@ -220,14 +220,98 @@ Rules:
 - Do not write a whole program. Do not invent blocks or functions. If you are not sure, say so.
 ${FACTS}`;
 
-const contextText = (ws, rules, ctx) => {
-    const {text} = blocksToText(ws);
+// ---- fitting the question into the model's window ------------------------------------------
+// The browser models read at most 4,096 tokens (question + answer). A long program (e.g. a dance
+// made from a video: hundreds of pose blocks) used to overflow it ("Prompt tokens exceed context
+// window size"). Now the parts are fitted into a budget, most important first.
+export const CONTEXT_TOKENS = 4096;
+const ANSWER_TOKENS = 450;
+/** Token count for the Qwen tokenizer, a little on the safe side (fitted on real prompts):
+ *  Korean/CJK ≈ 1.1 per letter, every digit is its own token, other text ≈ 1 per 3.3 letters. */
+export const estimateTokens = text => {
+    text = String(text);
+    let wide = 0, digit = 0;
+    for (const ch of text) {
+        const c = ch.codePointAt(0);
+        if (c > 0x2e80) wide++;
+        else if (c >= 48 && c <= 57) digit++;
+    }
+    const lines = text.split('\n').length;
+    return Math.ceil(wide * 1.1 + digit * 1.2 + (text.length - wide - digit) * 0.3 + lines) + 4;
+};
+
+/**
+ * The numbered listing within `budget` tokens, keeping every [Ln] number true:
+ *  1. runs of 4+ lines that differ only in numbers (pose blocks, "목표 [175]°" …) are folded
+ *     into first two + last one + "[L12–L58] … 같은 모양 47줄";
+ *  2. if still too long, the lines near what the checks flagged (and each script's start) stay,
+ *     the rest are folded into "[Lx–Ly] … n줄 생략".
+ */
+export const fitListing = (lines, budget, keepIds = new Set()) => {
+    const fmt = l => `[L${l.n}] ${'  '.repeat(l.depth)}${l.text}`;
+    const fold = (a, b, why) => ({fold: true, text: `[L${a.n}–L${b.n}] ${'  '.repeat(a.depth)}… ${why}`});
+    const cost = rows => rows.reduce((t, r) => t + estimateTokens(r.fold ? r.text : fmt(r)) , 0);
+    let rows = lines.slice();
+    if (cost(rows) <= budget) return rows.map(r => fmt(r)).join('\n');
+    // 1. fold repeated shapes
+    const shape = l => `${l.depth}|${l.text.replace(/-?\d+(\.\d+)?/g, '#')}`;
+    const out = [];
+    for (let i = 0; i < rows.length;) {
+        let j = i;
+        while (j + 1 < rows.length && shape(rows[j + 1]) === shape(rows[i])) j++;
+        const run = j - i + 1;
+        if (run >= 4 && !rows.slice(i, j + 1).some(r => keepIds.has(r.id))) {
+            out.push(rows[i], rows[i + 1], fold(rows[i + 2], rows[j - 1], `같은 모양의 블록 ${run - 3}줄 (숫자만 다름)`), rows[j]);
+        } else {
+            for (let k = i; k <= j; k++) out.push(rows[k]);
+        }
+        i = j + 1;
+    }
+    rows = out;
+    if (cost(rows) <= budget) return rows.map(r => (r.fold ? r.text : fmt(r))).join('\n');
+    // 2. keep what matters most, fold the rest
+    const keep = new Set();
+    rows.forEach((r, i) => {
+        if (r.fold) return;
+        if (keepIds.has(r.id)) for (let k = Math.max(0, i - 2); k <= Math.min(rows.length - 1, i + 2); k++) keep.add(k);
+        if (r.depth === 0 && (i === 0 || rows[i - 1].depth > 0 || rows[i - 1].fold)) for (let k = i; k < Math.min(rows.length, i + 6); k++) keep.add(k);
+    });
+    const order = [...keep].sort((a, b) => a - b);
+    let used = 0;
+    const kept = new Set();
+    for (const i of order) { // flagged and script starts first, until the budget is used
+        const c = estimateTokens(rows[i].fold ? rows[i].text : fmt(rows[i]));
+        if (used + c > budget * 0.85) break;
+        used += c;
+        kept.add(i);
+    }
+    const res = [];
+    for (let i = 0; i < rows.length;) {
+        if (kept.has(i)) {
+            res.push(rows[i].fold ? rows[i].text : fmt(rows[i]));
+            i++;
+            continue;
+        }
+        let j = i;
+        while (j + 1 < rows.length && !kept.has(j + 1)) j++;
+        // a folded run inside counts all its lines, so use the line numbers at both ends
+        const a = rows[i].fold ? +rows[i].text.match(/L(\d+)/)[1] : rows[i].n;
+        const z = rows[j].fold ? +rows[j].text.match(/–L(\d+)/)[1] : rows[j].n;
+        res.push(`[L${a}–L${z}] … ${z - a + 1}줄 생략`);
+        i = j + 1;
+    }
+    return res.join('\n');
+};
+
+const contextText = (ws, rules, ctx, budget = CONTEXT_TOKENS) => {
+    const {lines} = blocksToText(ws);
     const dev = ctx.device();
-    const parts = [
-        `Robot: ${dev.connected ? `${ctx.robotLabel()} — DYNAMIXEL IDs ${dev.motors.map(x => x.id).join(', ') || '(not scanned)'}` : 'not connected'}`,
-        `Block program:\n${text || '(empty)'}`
-    ];
-    // what the motion numbers in the program do
+    const head = [`Robot: ${dev.connected ? `${ctx.robotLabel()} — DYNAMIXEL IDs ${dev.motors.map(x => x.id).join(', ') || '(not scanned)'}` : 'not connected'}`];
+    const tail = [];
+    if (rules.length) tail.push(`Automatic checks found:\n${rules.map(r => `- ${r.msg}`).join('\n')}`);
+    const err = ctx.lastError();
+    if (err) tail.push(`Last error: ${err}`);
+    // what the motion numbers in the program do (at most 6, short)
     const nums = new Set();
     for (const b of ws.getAllBlocks()) {
         if (!b.isShadow() && /^cm550_motion(Play|PlayWait|Chain)$/.test(b.type)) {
@@ -237,15 +321,28 @@ const contextText = (ws, rules, ctx) => {
             }
         }
     }
-    const notes = [...nums].map(n => [n, motionNote(n)]).filter(([, x]) => x.title);
-    if (notes.length && isBuiltIn()) parts.push(`Motions used (MAX-E1 official examples):\n${notes.map(([n, x]) => `- ${n} ${x.title}: ${x.desc}`).join('\n')}`);
-    const code = ctx.code();
-    parts.push(`Generated Python (for reference):\n${code.split('\n').filter(l => l.trim() && !l.trim().startsWith('#')).slice(0, 45).join('\n')}`);
-    if (rules.length) parts.push(`Automatic checks found:\n${rules.map(r => `- ${r.msg}`).join('\n')}`);
-    const err = ctx.lastError();
-    if (err) parts.push(`Last error: ${err}`);
-    return parts.join('\n\n');
+    const notes = [...nums].map(n => [n, motionNote(n)]).filter(([, x]) => x.title).slice(0, 6);
+    if (notes.length && isBuiltIn()) {
+        tail.push(`Motions used (MAX-E1 official examples):\n${notes.map(([n, x]) => `- ${n} ${x.title}: ${x.desc.length > 90 ? `${x.desc.slice(0, 90)}…` : x.desc}`).join('\n')}`);
+    }
+    let left = budget - estimateTokens(head.join('\n')) - estimateTokens(tail.join('\n\n')) - 20;
+    const keepIds = new Set(rules.flatMap(r => r.ids));
+    const listing = lines.length ? fitListing(lines, Math.max(300, left * 0.85), keepIds) : '(empty)';
+    left -= estimateTokens(listing);
+    const parts = [...head, `Block program (${lines.length} lines${listing.includes('…') ? ', long runs folded' : ''}):\n${listing}`];
+    // the Python version only helps when there is room left
+    const code = ctx.code().split('\n').filter(l => l.trim() && !l.trim().startsWith('#'));
+    let py = [];
+    for (const l of code.slice(0, 30)) {
+        if (estimateTokens([...py, l].join('\n')) > left - 40) break;
+        py.push(l);
+    }
+    if (py.length >= 3) parts.push(`Generated Python (for reference${py.length < code.length ? ', start only' : ''}):\n${py.join('\n')}`);
+    return [...parts, ...tail].join('\n\n');
 };
+
+/** Tokens the question part may use for this engine. */
+const questionBudget = (factor = 1) => Math.floor((CONTEXT_TOKENS - estimateTokens(systemPrompt()) - ANSWER_TOKENS - 120) * factor);
 
 // ───────────── 엔진 ─────────────
 const Chrome = {
@@ -341,7 +438,7 @@ const Open = {
     async *ask (user) {
         const stream = await this.engine.chat.completions.create({
             messages: [{role: 'system', content: systemPrompt()}, {role: 'user', content: user}],
-            stream: true, temperature: 0.3, max_tokens: 450, ...B.genOpts(this.size)
+            stream: true, temperature: 0.3, max_tokens: ANSWER_TOKENS, ...B.genOpts(this.size)
         });
         for await (const c of stream) yield (c.choices && c.choices[0] && c.choices[0].delta && c.choices[0].delta.content) || '';
     }
@@ -669,12 +766,22 @@ export const initTutor = ctx => {
         const out = addMsg('ai', `<span class="tt-dots">${T.thinking}</span>`);
         let txt = '';
         try {
-            const user = `${kind ? QUESTION[kind] : `Question: ${free}`}\n\n${contextText(workspace, rules, ctx)}`;
-            for await (const piece of active.ask(user)) {
-                txt += piece;
-                // hide Qwen's thinking (<think>…</think>)
-                out.innerHTML = linkify(txt.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim()) || `<span class="tt-dots">${T.thinking}</span>`;
-                log.scrollTop = log.scrollHeight;
+            const q = kind ? QUESTION[kind] : `Question: ${free}`;
+            // fitted into the model's window; if the guess was still too long, once more with half
+            for (const factor of [1, 0.5]) {
+                const user = `${q}\n\n${contextText(workspace, rules, ctx, questionBudget(factor) - estimateTokens(q))}`;
+                try {
+                    for await (const piece of active.ask(user)) {
+                        txt += piece;
+                        // hide Qwen's thinking (<think>…</think>)
+                        out.innerHTML = linkify(txt.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim()) || `<span class="tt-dots">${T.thinking}</span>`;
+                        log.scrollTop = log.scrollHeight;
+                    }
+                    break;
+                } catch (e) {
+                    if (factor === 1 && !txt && /context window|exceed|too (long|large)|quota/i.test(String(e.message || e))) continue;
+                    throw e;
+                }
             }
         } catch (err) {
             out.innerHTML = esc(T.failed(err.message || err));
@@ -701,5 +808,11 @@ export const initTutor = ctx => {
     btn.setAttribute('aria-pressed', st.open ? 'true' : 'false');
     if (st.engine) restore();
     else if (st.open) renderSetup();
-    return {open: () => setOpen(true), ask, ruleCheck: () => ruleCheck(workspace, ctx), blocksToText: () => blocksToText(workspace)};
+    /** What would be sent for a question (for tests): the text and its estimated size with the system prompt. */
+    const prompt = (kind = 'check', factor = 1) => {
+        const q = QUESTION[kind] || `Question: ${kind}`;
+        const user = `${q}\n\n${contextText(workspace, ruleCheck(workspace, ctx), ctx, questionBudget(factor) - estimateTokens(q))}`;
+        return {system: systemPrompt(), user, tokens: estimateTokens(systemPrompt()) + estimateTokens(user)};
+    };
+    return {open: () => setOpen(true), ask, prompt, ruleCheck: () => ruleCheck(workspace, ctx), blocksToText: () => blocksToText(workspace)};
 };

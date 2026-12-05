@@ -59,6 +59,19 @@ const check = (c, m) => { console.log(`${c ? 'ok' : 'FAIL'} - ${m}`); if (!c) fa
     await p.evaluate(() => { window.dynamicmakers.workspace.getAllBlocks().filter(b => b.type === 'cm550_dxlMoveTo')[0].getInputTargetBlock('ID').setFieldValue('9', 'NUM'); });
     const r2 = await p.evaluate(() => window.dynamicmakers.tutor.ruleCheck().map(r => r.msg).join('\n'));
     check(/다이나믹셀 ID 9번은 연결된 로봇에 없어요/.test(r2), `rule: motor ID not on the connected robot (${(r2.match(/다이나믹셀 ID[^\n]*/) || [''])[0]})`);
+    // a very long program (official walk + two dances as pose blocks) still fits the 4,096-token window
+    await p.click('#view-sim');
+    await p.evaluate(() => {
+        const s = window.dynamicmakers.simPanel;
+        const i = s.mtnChains.findIndex(c => c.start === 150);
+        for (const v of [`c:${i}`, 'p:113', 'p:109']) { s.mtnSel.value = v; s._pickMtn(); s.motionBlocks(); }
+    });
+    const big = await p.evaluate(() => ({n: window.dynamicmakers.tutor.blocksToText().lines.length, ...window.dynamicmakers.tutor.prompt('check')}));
+    check(big.n > 2000 && big.tokens + 450 <= 4096 - 100, `long program (${big.n} lines) fits: about ${big.tokens} + 450 answer tokens`);
+    const nums = [...big.user.matchAll(/\[L(\d+)(?:–L(\d+))?\]/g)].map(m => [+m[1], +(m[2] || m[1])]);
+    check(nums.every((x, k) => k === 0 || x[0] === nums[k - 1][1] + 1) && nums.at(-1)[1] === big.n,
+        `folded listing keeps every line number in order, L1–L${nums.at(-1)[1]}`);
+    check(/같은 모양의 블록 \d+줄|줄 생략/.test(big.user), 'long runs are folded');
     await p.click('#tutor-drawer .tt-x');
     check(await p.isHidden('#tutor-drawer'), 'close button hides the drawer');
     check(!errs.length, `no page errors ${errs.join(' | ')}`);
